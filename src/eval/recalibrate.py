@@ -1,7 +1,8 @@
 # Copyright © 2026.
-"""Level-1 post-hoc recalibration: fit one global variance-scaling factor s on
-val (by NLL), apply sigma -> s*sigma on test, and report coverage / sharpness /
-NLL before vs after. Reads the .npz arrays saved by compute_calibration.py.
+"""Post-hoc recalibration fit on val (by NLL), applied to test.
+L1: sigma -> s*sigma (one global factor). L2: var -> a*var + b (scale + variance
+floor b, a post-hoc stand-in for the two-level measurement/predictive split).
+Reads the .npz arrays from compute_calibration.py; CPU-only, seconds.
 Usage: python src/eval/recalibrate.py --val audit/calibration_val_new_york.npz --test audit/calibration_test_new_york.npz
 """
 
@@ -11,9 +12,10 @@ from pathlib import Path
 
 import numpy as np
 from scipy import stats
-from scipy.optimize import minimize_scalar
+from scipy.optimize import minimize_scalar, minimize
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+LEVELS = np.round(np.arange(0.05, 1.0, 0.05), 2)
 
 
 def load(npz_path):
@@ -21,18 +23,17 @@ def load(npz_path):
   return d["mu"], d["var"], d["df"], d["obs"]
 
 
-def nll(mu, var, df, obs, s):
-  # Negative log-likelihood of a location-scale Student's-t with sigma scaled by s.
-  return -np.mean(stats.t.logpdf(obs, df=df, loc=mu, scale=s * np.sqrt(var)))
+def nll(mu, scale, df, obs):
+  return -np.mean(stats.t.logpdf(obs, df=df, loc=mu, scale=scale))
 
 
-def coverage(mu, var, df, obs, s):
-  pit = stats.t.cdf((obs - mu) / (s * np.sqrt(var)), df=df)
-  levels = np.round(np.arange(0.05, 1.0, 0.05), 2)
+def coverage(mu, scale, df, obs):
+  pit = stats.t.cdf((obs - mu) / scale, df=df)
   emp = np.array(
-      [np.mean((pit >= (1 - p) / 2) & (pit <= (1 + p) / 2)) for p in levels])
-  gap = float(np.mean(np.abs(levels - emp)))
-  return pit, levels, emp, gap
+      [np.mean((pit >= (1 - p) / 2) & (pit <= (1 + p) / 2)) for p in LEVELS])
+  gap = float(np.mean(np.abs(LEVELS - emp)))
+  width90 = np.nanmean(2.0 * scale * stats.t.ppf(0.95, df=df))
+  return pit, emp, gap, width90
 
 
 def main():
@@ -45,33 +46,47 @@ def main():
   vmu, vvar, vdf, vobs = load(args.val)
   tmu, tvar, tdf, tobs = load(args.test)
 
-  # Fit the scaling factor on val by minimizing NLL (the loss).
-  res = minimize_scalar(lambda s: nll(vmu, vvar, vdf, vobs, s),
-                        bounds=(0.1, 10.0), method="bounded")
-  s = float(res.x)
+  # L1: one global sigma scaling, fit on val by NLL.
+  s = float(
+      minimize_scalar(lambda s: nll(vmu, s * np.sqrt(vvar), vdf, vobs),
+                      bounds=(0.1, 10.0), method="bounded").x)
 
-  # Evaluate on test, before (s=1) vs after (fitted s).
-  pit0, levels, emp0, gap0 = coverage(tmu, tvar, tdf, tobs, 1.0)
-  pit1, _, emp1, gap1 = coverage(tmu, tvar, tdf, tobs, s)
-  nll0, nll1 = nll(tmu, tvar, tdf, tobs, 1.0), nll(tmu, tvar, tdf, tobs, s)
-  width0 = np.nanmean(2.0 * np.sqrt(tvar) * stats.t.ppf(0.95, df=tdf))
+  # L2: var -> a*var + b, fit (a, b) on val by NLL (L1 is the b=0 special case).
+  res2 = minimize(lambda p: nll(vmu, np.sqrt(p[0] * vvar + p[1]), vdf, vobs),
+                  x0=[s * s, 1.0], method="L-BFGS-B",
+                  bounds=[(1e-4, 50.0), (0.0, 1e4)])
+  a, b = float(res2.x[0]), float(res2.x[1])
+
+  # Evaluate all three on test.
+  variants = {
+      "before": np.sqrt(tvar),
+      "L1 (s)": s * np.sqrt(tvar),
+      "L2 (a,b)": np.sqrt(a * tvar + b),
+  }
+  stats_by = {}
+  pits = {}
+  for name, scale in variants.items():
+    pit, emp, gap, w90 = coverage(tmu, scale, tdf, tobs)
+    stats_by[name] = (emp, gap, w90, nll(tmu, scale, tdf, tobs))
+    pits[name] = pit
 
   lines = [
-      f"val-fitted s (NLL-optimal): {s:.4f}",
-      f"TEST NLL           before={nll0:.4f}  after={nll1:.4f}",
-      f"TEST coverage-gap  before={gap0:.4f}  after={gap1:.4f}",
-      f"TEST 90% width     before={width0:.3f}  after={s * width0:.3f}",
-      "nominal  emp_before  emp_after",
+      f"val-fit  L1: s={s:.4f}    L2: a={a:.4f}  b={b:.4f}  (sqrt(b)={np.sqrt(b):.3f} km/h floor std)",
+      "",
+      f"{'variant':<10} {'NLL':>8} {'cov-gap':>8} {'90%width':>9}",
   ]
-  lines += [
-      f"  {p:.2f}     {a:.4f}      {b:.4f}"
-      for p, a, b in zip(levels, emp0, emp1)
-  ]
+  for name, (emp, gap, w90, nll_v) in stats_by.items():
+    lines.append(f"{name:<10} {nll_v:>8.4f} {gap:>8.4f} {w90:>9.3f}")
+  lines.append("")
+  lines.append(f"{'nominal':>7} {'before':>8} {'L1':>8} {'L2':>8}")
+  for i, p in enumerate(LEVELS):
+    e = [stats_by[n][0][i] for n in variants]
+    lines.append(f"{p:>7.2f} {e[0]:>8.4f} {e[1]:>8.4f} {e[2]:>8.4f}")
   report = "\n".join(lines)
   print(report)
 
   os.makedirs(args.out_dir, exist_ok=True)
-  with open(os.path.join(args.out_dir, "recalibration_L1_new_york.txt"), "w") as f:
+  with open(os.path.join(args.out_dir, "recalibration_new_york.txt"), "w") as f:
     f.write(report + "\n")
 
   try:
@@ -80,21 +95,21 @@ def main():
     import matplotlib.pyplot as plt
     fig, ax = plt.subplots(1, 2, figsize=(11, 4.2))
     ax[0].plot([0, 1], [0, 1], "k--", label="ideal")
-    ax[0].plot(levels, emp0, "o-", label=f"before (gap {gap0:.3f})")
-    ax[0].plot(levels, emp1, "s-", label=f"after s={s:.2f} (gap {gap1:.3f})")
-    ax[0].set_title("Reliability: before vs after L1")
+    for name, (emp, gap, _, _) in stats_by.items():
+      ax[0].plot(LEVELS, emp, "o-", label=f"{name} (gap {gap:.3f})")
+    ax[0].set_title("Reliability: before / L1 / L2")
     ax[0].set_xlabel("nominal coverage")
     ax[0].set_ylabel("empirical coverage")
     ax[0].legend()
-    ax[1].hist(pit0, bins=20, range=(0, 1), alpha=0.5, label="before")
-    ax[1].hist(pit1, bins=20, range=(0, 1), alpha=0.5, label="after")
-    ax[1].axhline(len(pit0) / 20, color="r", ls="--", label="uniform")
-    ax[1].set_title("PIT: before vs after L1")
+    for name, pit in pits.items():
+      ax[1].hist(pit, bins=20, range=(0, 1), histtype="step", label=name)
+    ax[1].axhline(len(tobs) / 20, color="r", ls="--", label="uniform")
+    ax[1].set_title("PIT: before / L1 / L2")
     ax[1].set_xlabel("PIT")
     ax[1].legend()
     fig.tight_layout()
-    fig.savefig(os.path.join(args.out_dir, "recalibration_L1_new_york.png"), dpi=150)
-    print(f"[*] saved plot: {args.out_dir}/recalibration_L1_new_york.png")
+    fig.savefig(os.path.join(args.out_dir, "recalibration_new_york.png"), dpi=150)
+    print(f"[*] saved plot: {args.out_dir}/recalibration_new_york.png")
   except Exception as e:
     print(f"[!] plot skipped: {e}")
 
