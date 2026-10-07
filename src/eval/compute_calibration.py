@@ -36,6 +36,7 @@ def parse_args():
   parser.add_argument("--method", default="multitask", type=str)
   parser.add_argument("--loss", default="student", type=str)
   parser.add_argument("--decoder", default="mlp", type=str)
+  parser.add_argument("--split", default="test", type=str)  # test | val
   parser.add_argument("--city", default="new_york", type=str)
   parser.add_argument("--dense", default=False, type=utils.boolean_string)
   parser.add_argument("--save_dir", default=f"{IMAGE_DRIVEN}/logs/", type=str)
@@ -84,7 +85,7 @@ def main():
   model = LMM.load_from_checkpoint(ckpts[0], **vars(args))
   model.to(device).eval()
 
-  dts = DTSDataset("test", city=args.city, dense=args.dense)
+  dts = DTSDataset(args.split, city=args.city, dense=args.dense)
   loader = DataLoader(dts, batch_size=args.batch_size, shuffle=False, num_workers=4)
 
   mu, var, df, obs = collect_segments(model, loader, device, args.dense)
@@ -122,7 +123,7 @@ def main():
   print(report)
 
   os.makedirs(args.out_dir, exist_ok=True)
-  tag = f"{args.city}{'_dense' if args.dense else ''}"
+  tag = f"{args.split}_{args.city}{'_dense' if args.dense else ''}"
   np.savez(os.path.join(args.out_dir, f"calibration_{tag}.npz"),
            mu=mu, var=var, df=df, obs=obs, pit=pit, levels=levels, emp_cov=emp_cov)
   with open(os.path.join(args.out_dir, f"calibration_{tag}.txt"), "w") as f:
