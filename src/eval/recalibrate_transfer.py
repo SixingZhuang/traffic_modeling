@@ -66,9 +66,12 @@ def main():
   }
   results = {name: evaluate(mu, var, df, obs, s) for name, s in variants.items()}
 
+  raw_pit = results["raw (s=1)"][0]
   lines = [
       f"transfer: {args.label}   (target test segments={len(mu)})",
       f"source-fit s = {s_src:.4f}    target-own s = {s_own:.4f}",
+      f"target raw bias: mean(obs-mu) = {np.mean(obs - mu):.3f} km/h | "
+      f"PIT mean = {raw_pit.mean():.4f} (0.5=unbiased; far from 0.5 => mu is biased, scaling can't fix)",
       "",
       f"{'variant':<16} {'NLL':>8} {'cov-gap':>8} {'90%width':>9}",
   ]
