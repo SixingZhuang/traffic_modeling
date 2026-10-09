@@ -1,9 +1,10 @@
 # Copyright © 2026.
 """Visualize the model's output for one DTS tile: overhead | speed (mu) | a
-direction+speed field where hue = road orientation axis (robust to the theta /
-theta+180 bimodality via a doubled-angle expectation over the 16 heading bins)
-and brightness = speed. Angle convention: theta=0 East, +pi/2 North, CCW (CVPR
-2020). Usage: python src/eval/visualize_field.py --idx 0 --city new_york
+direction+speed field (hue = heading/orientation, brightness = speed).
+--mode axis: orientation axis via a doubled-angle expectation (robust to the
+theta/theta+180 bimodality). --mode heading: argmax bin -> directed heading
+(full color wheel). Angle convention: theta=0 East, +pi/2 North, CCW (CVPR 2020).
+Usage: python src/eval/visualize_field.py --idx 0 --mode heading
 """
 
 import os
@@ -27,13 +28,14 @@ import utils  # noqa: E402
 from lmm import LMM  # noqa: E402
 from data import DTSDataset  # noqa: E402
 
-# Bin centers: the 16 bins uniformly divide [-pi, pi] (CVPR 2020).
+# The 16 bins uniformly divide [-pi, pi] (CVPR 2020): bin b center below.
 BIN_CENTERS = -np.pi + (2 * np.arange(16) + 1) * (np.pi / 16)
 
 
 def main():
   ap = argparse.ArgumentParser()
   ap.add_argument("--idx", default=0, type=int)
+  ap.add_argument("--mode", default="axis", choices=["axis", "heading"])
   ap.add_argument("--split", default="test", type=str)
   ap.add_argument("--city", default="new_york", type=str)
   ap.add_argument("--method", default="multitask", type=str)
@@ -55,16 +57,25 @@ def main():
   with torch.no_grad():
     road, angle, speed = model([x.unsqueeze(0).to(device) for x in inputs])
 
-  p = torch.softmax(angle[0], dim=0).cpu().numpy()    # (16,H,W) heading distribution
   mu = speed[0, 0].cpu().numpy()                       # (H,W) speed
   gt_road = targets[0].numpy() > 0                     # (H,W) road mask
   overhead = np.transpose(inputs[0].numpy(), (1, 2, 0))
 
-  # Orientation axis via doubled-angle expectation (folds theta and theta+180 together).
-  c2 = np.tensordot(np.cos(2 * BIN_CENTERS), p, axes=(0, 0))
-  s2 = np.tensordot(np.sin(2 * BIN_CENTERS), p, axes=(0, 0))
-  axis = 0.5 * np.arctan2(s2, c2)                      # in [-pi/2, pi/2]
-  hue = (axis + np.pi / 2) / np.pi                     # [0,1]
+  if args.mode == "heading":
+    # Directed heading: argmax bin -> its center angle -> hue over the full circle.
+    ang = BIN_CENTERS[angle[0].argmax(0).cpu().numpy()]  # (H,W) in [-pi, pi]
+    hue = (ang + np.pi) / (2 * np.pi)
+    legend = ["W", "S", "E", "N", "W"]
+    title = "heading argmax (hue) + speed"
+  else:
+    # Orientation axis: doubled-angle expectation over the heading distribution.
+    p = torch.softmax(angle[0], dim=0).cpu().numpy()     # (16,H,W)
+    c2 = np.tensordot(np.cos(2 * BIN_CENTERS), p, axes=(0, 0))
+    s2 = np.tensordot(np.sin(2 * BIN_CENTERS), p, axes=(0, 0))
+    ang = 0.5 * np.arctan2(s2, c2)                       # (H,W) in [-pi/2, pi/2]
+    hue = (ang + np.pi / 2) / np.pi
+    legend = ["N-S", "NW-SE", "E-W", "NE-SW", "N-S"]
+    title = "orientation axis (hue) + speed"
 
   value = np.zeros_like(mu)
   if gt_road.sum() > 0:
@@ -83,10 +94,9 @@ def main():
   ax[1].axis("off")
   fig.colorbar(im1, ax=ax[1], fraction=0.046)
   ax[2].imshow(field)
-  ax[2].set_title("orientation (hue) + speed (brightness)")
+  ax[2].set_title(title)
   ax[2].axis("off")
 
-  # Compass legend: hue bar across the road-axis orientations.
   grad = hsv_to_rgb(np.stack([
       np.linspace(0, 1, 256)[None].repeat(16, 0),
       np.ones((16, 256)),
@@ -95,11 +105,11 @@ def main():
   cax = ax[2].inset_axes([0.0, -0.10, 1.0, 0.05])
   cax.imshow(grad, aspect="auto")
   cax.set_xticks(np.linspace(0, 255, 5))
-  cax.set_xticklabels(["N-S", "NW-SE", "E-W", "NE-SW", "N-S"])
+  cax.set_xticklabels(legend)
   cax.set_yticks([])
 
   fig.tight_layout()
-  out = f"{args.out_dir}/field_{args.city}_{args.split}_{args.idx}.png"
+  out = f"{args.out_dir}/field_{args.mode}_{args.city}_{args.split}_{args.idx}.png"
   fig.savefig(out, dpi=150, bbox_inches="tight")
   print(f"[*] saved {out}  (road pixels: {int(gt_road.sum())})")
 
