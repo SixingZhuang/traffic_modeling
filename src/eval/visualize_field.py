@@ -1,10 +1,9 @@
 # Copyright © 2026.
-"""Visualize the model's output for one DTS tile in three separate panels:
-overhead | orientation (hue, full brightness) | speed (mu). Orientation and
-speed are kept separate so low-speed (dark) segments do not wash out the hue.
---mode axis: orientation axis via a doubled-angle expectation (robust to the
-theta/theta+180 bimodality). --mode heading: argmax bin -> directed heading.
-Angle convention: theta=0 East, +pi/2 North, CCW (CVPR 2020).
+"""Visualize the model's output for one DTS tile in four panels:
+overhead | orientation (hue, full brightness) | speed (mu) | combined field
+(hue = orientation, brightness = speed). --mode axis uses a doubled-angle
+expectation (robust to the theta/theta+180 bimodality); --mode heading uses the
+argmax bin (directed). Angle convention: theta=0 East, +pi/2 North, CCW (CVPR 2020).
 Usage: python src/eval/visualize_field.py --idx 0 --mode axis
 """
 
@@ -76,12 +75,18 @@ def main():
     legend = ["N-S", "NW-SE", "E-W", "NE-SW", "N-S"]
     otitle = "orientation axis"
 
-  # Orientation panel: pure hue at full brightness on roads (NOT modulated by speed).
+  value = np.zeros_like(mu)
+  if gt_road.sum() > 0:
+    lo, hi = np.percentile(mu[gt_road], [5, 95])
+    value = np.clip((mu - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+
   orient = hsv_to_rgb(np.stack([hue, np.ones_like(hue), np.ones_like(hue)], axis=-1))
   orient[~gt_road] = 1.0
+  combined = hsv_to_rgb(np.stack([hue, np.ones_like(hue), value], axis=-1))
+  combined[~gt_road] = 1.0
 
   os.makedirs(args.out_dir, exist_ok=True)
-  fig, ax = plt.subplots(1, 3, figsize=(17, 5.8))
+  fig, ax = plt.subplots(1, 4, figsize=(22, 5.6))
   ax[0].imshow(overhead)
   ax[0].set_title("overhead")
   ax[0].axis("off")
@@ -104,6 +109,10 @@ def main():
   ax[2].set_title("speed $\\mu$ (km/h)")
   ax[2].axis("off")
   fig.colorbar(im2, ax=ax[2], fraction=0.046)
+
+  ax[3].imshow(combined)
+  ax[3].set_title(f"{otitle} (hue) + speed (brightness)")
+  ax[3].axis("off")
 
   fig.tight_layout()
   out = f"{args.out_dir}/field_{args.mode}_{args.city}_{args.split}_{args.idx}.png"
