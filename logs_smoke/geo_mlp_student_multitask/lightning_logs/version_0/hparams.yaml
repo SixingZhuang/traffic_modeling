@@ -1,0 +1,10 @@
+adapt: false
+batch_size: 2
+decoder: mlp
+learning_rate: 0.0001
+loss: student
+method: multitask
+pretrain: /home/compute/s.zhuang/storage/traffic_modeling/data/pretrain.ckpt
+resume: null
+save_dir: /home/compute/s.zhuang/storage/traffic_modeling/logs_smoke/
+seed: 2
