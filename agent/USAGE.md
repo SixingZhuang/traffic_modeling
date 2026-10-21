@@ -23,3 +23,38 @@ Maintenance:
 - Keep it readable start to finish. A section outgrowing that should push detail into a docstring or a runnable `scripts/` example, leaving a pointer here.
 
 ##### MODIFY UNDER THIS LINE #####
+
+## Reproducing the image-driven baseline (eval only, released weights)
+
+Reproduces Workman & Hadzic (ECCV 2024) Micro speed metrics on DTS++ NYC test. **No retraining** — uses the released checkpoint. See `SOTA.md` for the numbers and metric contract.
+
+**Cluster (EIT / WashU SEAS, SLURM):** `ssh.engr.wustl.edu` is a thin login gateway "not for CPU/RAM/disk-heavy tasks" — build envs and run jobs via SLURM, not on it. Lab partition `condo-jacobsn` (node `osprey`, 3× A40) is usually full → prefer `general-gpu`. Account: `engr-lab-jacobsn`. Compute nodes have internet (downloads work inside jobs). Home is ~10 GB → conda + data live on `/project/osprey/scratch/<ldap>` (symlinked into home); repo lives there too.
+
+**1. Environment** (build inside a SLURM job, not on the login node):
+```
+conda env create -f baselines/image-driven/resources/environment.yml
+conda activate image-driven
+pip install "setuptools<81"      # Lightning 2.2.1 imports pkg_resources, removed in setuptools>=81
+```
+
+**2. Data + weights** — download to the gitignored `data/`, then symlink into the baseline:
+```
+# gdown ids: model.zip 1-SheCk6_ndW_I2NBN0v-06HgIFESEPN3 ; DTS++ sparse 1s99G8MQyN6jg6tRYX8v3sezLeZmNTXtn
+# (DTS++ dense 1MeGitCbeMYqFlkQG9mEL7gJ88ICM3sf2 — future work only)
+# unzip dts++.zip and model.zip inside data/, then:
+ln -s <repo>/data                              baselines/image-driven/dts++
+mkdir -p                                       baselines/image-driven/logs
+ln -s <repo>/data/geo_mlp_student_multitask    baselines/image-driven/logs/geo_mlp_student_multitask
+```
+DTS++ sparse reproduces the reported numbers; the dense variant is for follow-on work (`--dense=True`).
+
+**3. Run eval** (needs a GPU — sbatch on `general-gpu`, script `eval.sh`):
+```
+cd baselines/image-driven/eval
+python compute_speed_metrics.py           # defaults reproduce the paper's "Ours" (Micro)
+```
+Result → `audit/repro_eval_new_york.log`; expect RMSE 8.84 / MAE 6.64 / R² 0.63.
+
+**Gotchas (cost an hour each):** login node is a gateway, build/run via SLURM; `setuptools<81`; `osprey` usually full → `general-gpu`; DTS++ sparse (not dense) for the reported numbers; `ln -s` never creates its target dir, and it nests inside an existing dir (e.g. a pre-existing `~/.cache` from VS Code) instead of replacing it.
+
+**Where things go:** big blobs → `data/` (gitignored); vendored baseline → `baselines/image-driven/` (gitignored); run logs / eval output → `audit/`; SLURM job scripts (`download_data.sh`, `eval.sh`) → `scripts/` (gitignored).
