@@ -48,7 +48,7 @@ def main():
   device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
   job = f"{args.save_dir}geo_{args.decoder}_{args.loss}_{args.method}"
   ckpt = sorted(
-      glob.glob(f"{job}/lightning_logs/version_0/checkpoints/epoch*.ckpt"))[0]
+      glob.glob(f"{job}/lightning_logs/version_*/checkpoints/epoch*.ckpt"))[-1]
   model = LMM.load_from_checkpoint(ckpt, **vars(args))
   model.to(device).eval()
 
