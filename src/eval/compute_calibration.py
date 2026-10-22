@@ -78,11 +78,11 @@ def main():
 
   job_dir = f"{args.save_dir}geo_{args.decoder}_{args.loss}_{args.method}"
   ckpts = sorted(
-      glob.glob(f"{job_dir}/lightning_logs/version_0/checkpoints/epoch*.ckpt"))
+      glob.glob(f"{job_dir}/lightning_logs/version_*/checkpoints/epoch*.ckpt"))
   if not ckpts:
     raise FileNotFoundError(f"no checkpoint under {job_dir}/lightning_logs/...")
-  print(f"[*] checkpoint: {ckpts[0]}")
-  model = LMM.load_from_checkpoint(ckpts[0], **vars(args))
+  print(f"[*] checkpoint: {ckpts[-1]}")  # latest version
+  model = LMM.load_from_checkpoint(ckpts[-1], **vars(args))
   model.to(device).eval()
 
   dts = DTSDataset(args.split, city=args.city, dense=args.dense)
