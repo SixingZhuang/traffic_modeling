@@ -54,11 +54,41 @@ def main():
   ap.add_argument("--loss", default="student", type=str)
   ap.add_argument("--method", default="multitask", type=str)
   ap.add_argument("--out", default=None, type=str)
+  ap.add_argument("--table", action="store_true",
+                  help="print every logged point's loss values + save loss_table.csv")
   args = ap.parse_args()
 
   job = f"{args.save_dir}geo_{args.decoder}_{args.loss}_{args.method}"
   scalars = load_scalars(job)
   print("[*] available tags:", sorted(scalars.keys()))
+
+  # Reconcile "epochs": train_loss_epoch is logged once per epoch, so its length
+  # is the true epoch count. If val_mse has far more points, validation ran
+  # multiple times per epoch (old config) or several runs were merged.
+  n_tr = len(scalars["train_loss_epoch"][0]) if "train_loss_epoch" in scalars else 0
+  n_val = len(scalars["val_mse"][0]) if "val_mse" in scalars else 0
+  print(f"[*] train_loss_epoch points (true epochs): {n_tr}   val_mse points: {n_val}")
+  if n_tr and n_val and abs(n_val - n_tr) > 1:
+    print("    !! mismatch -> val logged multiple times per epoch OR merged runs; "
+          "check how many event files / version_* dirs exist.")
+
+  # Per-epoch dump: value at every logged point (step, losses, val RMSE) + CSV.
+  if args.table:
+    tags = [t for t in ["train_loss_epoch", "val_loss", "val_mse"] if t in scalars]
+    steps = sorted(set().union(*[set(scalars[t][0]) for t in tags]))
+    lut = {t: dict(zip(scalars[t][0], scalars[t][1])) for t in tags}
+    print(f"\n{'step':>8}  " + "  ".join(f"{t:>16}" for t in tags) + f"  {'val_RMSE':>9}")
+    import csv as _csv
+    csv_path = f"{job}/loss_table.csv"
+    with open(csv_path, "w", newline="") as fh:
+      w = _csv.writer(fh)
+      w.writerow(["step"] + tags + ["val_rmse"])
+      for s in steps:
+        vals = [lut[t].get(s, float("nan")) for t in tags]
+        rmse = np.sqrt(lut["val_mse"][s]) if s in lut.get("val_mse", {}) else float("nan")
+        print(f"{s:8d}  " + "  ".join(f"{v:16.4f}" for v in vals) + f"  {rmse:9.3f}")
+        w.writerow([s] + [f"{v:.4f}" for v in vals] + [f"{rmse:.4f}"])
+    print(f"[*] saved {csv_path}")
 
   # loss curves (train epoch-averaged vs val) + val_mse on a second axis
   fig, ax = plt.subplots(1, 2, figsize=(13, 5))
