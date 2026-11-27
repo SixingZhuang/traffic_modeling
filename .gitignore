@@ -6,7 +6,12 @@
 /agent_legacy/
 /archive/
 /audit/
-/baselines/
+# baselines/ stays ignored EXCEPT the image-driven model code we modify + share.
+# (ignore the dir's children, then re-include the one subtree; global blob rules
+#  below — *.ckpt, *.png, *.npz, __pycache__/ — and image-driven's own .gitignore
+#  still apply inside it, so no data/checkpoints leak in.)
+/baselines/*
+!/baselines/image-driven/
 /legacy/
 /tests/
 /scripts/
