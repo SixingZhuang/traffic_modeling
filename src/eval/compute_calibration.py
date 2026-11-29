@@ -27,6 +27,7 @@ sys.path.insert(0, str(IMAGE_DRIVEN))
 import utils  # noqa: E402
 from lmm import LMM  # noqa: E402
 from nets import ops  # noqa: E402
+from nets.directional import heading_map, speed_mean_var  # noqa: E402
 from data import DTSDataset  # noqa: E402
 
 
@@ -50,14 +51,14 @@ def collect_segments(model, loader, device, dense):
   for i, (inputs, targets) in enumerate(loader):
     inputs = [x.to(device) for x in inputs]
     targets = [x.to(device) for x in targets]
-    _, tar_speed, _, _, tar_count, tar_samp_id, tar_road_id = targets
+    _, tar_speed, tar_angle, tar_angle_bin, tar_count, tar_samp_id, tar_road_id = targets
     tar_id = tar_road_id if dense else tar_samp_id
 
     with torch.no_grad():
-      _, _, out_speed = model(inputs)  # (B, 2, H, W) for the student head
+      _, _, out_speed = model(inputs)  # (B, 2, H, W) scalar head; coeffs if directional
 
-    mu = out_speed[:, 0, ...].unsqueeze(1)
-    var = out_speed[:, 1, ...].unsqueeze(1)
+    # scalar head: channels 0/1; directional head: evaluated at each segment's GT heading
+    mu, var = speed_mean_var(model.net, out_speed, heading_map(tar_angle, tar_angle_bin))
 
     # Same aggregation the training loss uses, applied at inference (loss.py).
     mu_all.append(ops.aggregate(mu, tar_id).cpu().numpy())

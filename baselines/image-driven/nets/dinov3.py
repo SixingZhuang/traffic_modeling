@@ -19,6 +19,8 @@
 #    the same way CAFormer injects it into stage_3 / stage_4. It is sampled at 64^2
 #    (loc downsampled first) so the 1024^2 "giant carpet" tensor never exists.
 #  * DINOv3 is frozen; proj + stage3 + stage4 + SPM + context are trainable.
+#  * DinoEncoderNoSPM (below) is the ablation without SPM: it returns only [c3, c4]
+#    and the decoder does all the upsampling (--backbone=dinov3_nospm).
 
 import torch
 import torch.nn as nn
@@ -80,8 +82,9 @@ class DinoEncoder(nn.Module):
                backbone_name="vit_large_patch16_dinov3.sat493m",
                pretrained=True, freeze=True,
                dim3=256, dim4=512, num_heads=8,
-               depth3=2, depth4=2, grid=64):
+               depth3=2, depth4=2, grid=64, use_spm=True):
     super().__init__()
+    self.use_spm = use_spm
     self.context = context
     self.grid = grid
     self.dim3, self.dim4 = dim3, dim4
@@ -124,11 +127,15 @@ class DinoEncoder(nn.Module):
       self.ctx_conv3 = nn.Conv2d(64, dim3, 3, padding=1)   # -> 64^2, dim3
       self.ctx_conv4 = nn.Conv2d(64, dim4, 3, padding=1)   # -> 32^2, dim4
 
-    # --- SPM: genuine high-res scales from the raw image ---
-    self.spm = SPM(out_channels=(64, 128))
+    # --- SPM: genuine high-res scales from the raw image (optional) ---
+    if use_spm:
+      self.spm = SPM(out_channels=(64, 128))
 
     # init trainable parts (NOT the frozen backbone / not SIREN context)
-    for m in [self.proj, self.proj_norm, self.stage3, self.stage4, self.spm]:
+    trainable = [self.proj, self.proj_norm, self.stage3, self.stage4]
+    if use_spm:
+      trainable.append(self.spm)
+    for m in trainable:
       m.apply(self._init_weights)
     if context is not None:
       self.ctx_conv3.apply(self._init_weights)
@@ -165,6 +172,13 @@ class DinoEncoder(nn.Module):
 
   def forward(self, inputs):
     image, loc, time = inputs
+    c3, c4 = self._trunk(image, loc, time)
+    c1, c2 = self.spm(image)                      # [B,64,256,256], [B,128,128,128]
+    return [c1, c2, c3, c4]
+
+  def _trunk(self, image, loc, time):
+    """frozen DINOv3 -> proj -> Stage 3 (64^2) -> Stage 4 (32^2), GTPE in both.
+    Returns c3 [B,256,64,64], c4 [B,512,32,32]."""
     B = image.shape[0]
     g = self.grid
 
@@ -189,11 +203,25 @@ class DinoEncoder(nn.Module):
       else:
         x = blk(x, g // 2, g // 2, bias4)        # stride 1: tokens
     c4 = x.transpose(1, 2).reshape(B, self.dim4, g // 2, g // 2)  # [B, 512, 32, 32]
+    return c3, c4
 
-    # SPM: genuine high-res scales from the raw image
-    c1, c2 = self.spm(image)                      # [B,64,256,256], [B,128,128,128]
 
-    return [c1, c2, c3, c4]
+class DinoEncoderNoSPM(DinoEncoder):
+  """Ablation of DinoEncoder WITHOUT the SPM branch:
+
+      image -> frozen DINOv3 (64^2) -> Stage 3 (64^2) -> Stage 4 (32^2) -> [c3, c4]
+
+  Only the two genuine scales are returned. All upsampling back to 1024^2 happens in
+  the decoder (nets/base.py:Decoder with 2 inputs: one skip at 64^2, no skips at
+  128^2 / 256^2). Selected with `--backbone=dinov3_nospm`; cnn decoder only."""
+
+  def __init__(self, context="both", **kwargs):
+    super().__init__(context, use_spm=False, **kwargs)
+
+  def forward(self, inputs):
+    image, loc, time = inputs
+    c3, c4 = self._trunk(image, loc, time)
+    return [c3, c4]
 
 
 def build_dinov3_backbone(name="vit_large_patch16_dinov3.sat493m",

@@ -92,9 +92,11 @@ class CombinedHuberLoss(nn.Module):
 
 class CombinedStudentTLoss(nn.Module):
 
-  def __init__(self, aggregate=True):
+  def __init__(self, aggregate=True, speed_head=None):
     super().__init__()
     self.aggregate = aggregate
+    # directional (Fourier-in-heading) head; None = released scalar head
+    self.speed_head = speed_head
     self.dice = TDiceLoss()
     self.ce = nn.CrossEntropyLoss(ignore_index=-1)
     self.student = StudentTLoss()
@@ -115,8 +117,13 @@ class CombinedStudentTLoss(nn.Module):
       loss_angle = self.ce(out_angle, tar_angle_bin)
       data["angle"] = [out_angle, tar_angle_bin]
 
-    mean = out_speed[:, 0, ...].unsqueeze(1)
-    var = out_speed[:, 1, ...].unsqueeze(1)
+    if self.speed_head is not None:
+      # evaluate each pixel at ITS segment's GT heading (tar_angle is valid on
+      # every sampled pixel, i.e. wherever tar_id > 0), then aggregate as before
+      mean, var = self.speed_head.evaluate(out_speed, tar_angle)
+    else:
+      mean = out_speed[:, 0, ...].unsqueeze(1)
+      var = out_speed[:, 1, ...].unsqueeze(1)
 
     # aggregate the speeds
     if self.aggregate:

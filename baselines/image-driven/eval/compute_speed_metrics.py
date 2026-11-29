@@ -9,6 +9,7 @@ from torch.utils.data import DataLoader
 import utils
 from lmm import LMM
 from nets import ops
+from nets.directional import heading_map, speed_mean_var
 from data import DTSDataset
 
 import glob
@@ -81,7 +82,9 @@ if __name__ == "__main__":
       _, _, out_speed = outputs
 
     if args.loss == "student":
-      out_speed = out_speed[:, 0, ...].unsqueeze(1)
+      # scalar head: channel 0; directional head: mu at each segment's GT heading
+      theta = heading_map(tar_angle, tar_angle_bin)
+      out_speed, _ = speed_mean_var(model.net, out_speed, theta)
 
     # aggregation
     out_speed = ops.aggregate(out_speed, tar_id)

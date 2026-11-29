@@ -21,7 +21,7 @@ if __name__ == "__main__":
   parser.add_argument('--method', default='multitask', type=str)
   parser.add_argument('--loss', default='student', type=str)
   parser.add_argument('--decoder', default='mlp', type=str)
-  parser.add_argument('--backbone', default='caformer', type=str)  # caformer|dinov3
+  parser.add_argument('--backbone', default='caformer', type=str)  # caformer|dinov3|dinov3_nospm
   parser.add_argument('--adapt', default=False, type=utils.boolean_string)
   parser.add_argument('--pretrain', default=None, type=str)
   parser.add_argument('--resume', default=None, type=str)
@@ -30,6 +30,11 @@ if __name__ == "__main__":
   parser.add_argument('--accumulate', default=8, type=int)  # grad accumulation
   parser.add_argument('--patience', default=4, type=int)  # early-stop patience (epochs)
   parser.add_argument('--max_epochs', default=20, type=int)  # hard cap
+  # direction-resolved speed (plan §5B): Fourier series in heading
+  parser.add_argument('--speed_head', default='scalar', type=str)  # scalar|fourier
+  parser.add_argument('--fourier_order', default=2, type=int)  # mu: 2*order+1 coeffs
+  parser.add_argument('--scale_order', default=0, type=int)  # var: 2*order+1 coeffs
+  parser.add_argument('--speed_link', default='softplus', type=str)  # softplus|log
   args = parser.parse_args()
 
   L.seed_everything(args.seed, workers=True)

@@ -97,11 +97,24 @@ class Decoder(nn.Module):
     self.finalconv3 = nn.Conv2d(32, num_outputs, 2, padding=1)
 
   def forward(self, encodings):
-    e1, e2, e3, e4 = encodings
+    # 4 scales [e1 256^2, e2 128^2, e3 64^2, e4 32^2]: original LinkNet path.
+    # 2 scales [e3, e4] (DinoEncoderNoSPM): one skip at 64^2, then the decoder
+    # upsamples on its own (no skips at 128^2 / 256^2). Same layers either way.
+    if len(encodings) == 4:
+      e1, e2, e3, e4 = encodings
+    elif len(encodings) == 2:
+      e3, e4 = encodings
+      e1 = e2 = None
+    else:
+      raise ValueError(f"Decoder expects 2 or 4 scales, got {len(encodings)}")
 
     d4 = self.decoder4(e4) + e3
-    d3 = self.decoder3(d4) + e2
-    d2 = self.decoder2(d3) + e1
+    d3 = self.decoder3(d4)
+    if e2 is not None:
+      d3 = d3 + e2
+    d2 = self.decoder2(d3)
+    if e1 is not None:
+      d2 = d2 + e1
     d1 = self.decoder1(d2)
 
     f1 = self.finaldeconv1(d1)

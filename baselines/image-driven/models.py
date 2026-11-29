@@ -13,11 +13,22 @@ def build_model(args):
                                                     args.decoder))
   method, objective, decoder = [args.method, args.loss, args.decoder]
 
+  # direction-resolved speed head (plan §5B): 'scalar' = released head
+  speed_head = None
+  if getattr(args, "speed_head", "scalar") == "fourier":
+    if objective != "student" or method != "multitask":
+      raise ValueError("speed_head=fourier needs --loss=student --method=multitask")
+    from nets.directional import FourierSpeedHead
+    speed_head = FourierSpeedHead(order=getattr(args, "fourier_order", 2),
+                                  scale_order=getattr(args, "scale_order", 0),
+                                  link=getattr(args, "speed_link", "softplus"))
+    print(f"[*] directional speed head: {speed_head}")
+
   if objective == "huber":
     criterion = loss.CombinedHuberLoss()
     num_outputs = 1
   elif objective == "student":
-    criterion = loss.CombinedStudentTLoss()
+    criterion = loss.CombinedStudentTLoss(speed_head=speed_head)
     num_outputs = 2
   else:
     raise ValueError("Unknown objective function.")
@@ -25,7 +36,8 @@ def build_model(args):
   backbone = getattr(args, "backbone", "caformer")
 
   if method == "multitask":
-    model = Multi(num_outputs, decoder, context="both", backbone=backbone)
+    model = Multi(num_outputs, decoder, context="both", backbone=backbone,
+                  speed_head=speed_head)
   elif method == "multitask_loc":
     model = Multi(num_outputs, decoder, context="location")
   elif method == "multitask_time":
@@ -53,13 +65,26 @@ def build_model(args):
 class Multi(nn.Module):
 
   def __init__(self, num_outputs=1, decoder="mlp", context="both", task=None,
-               backbone="caformer"):
+               backbone="caformer", speed_head=None):
     super().__init__()
 
     self.task = task
+    # speed_head=None: released scalar head (softplus applied here).
+    # FourierSpeedHead: decoder emits raw Fourier coefficients; mu/var are formed
+    # later at a heading (loss / eval), so NO softplus on them here.
+    self.speed_head = speed_head
+    if speed_head is not None:
+      num_outputs = speed_head.channels
     if backbone == "dinov3":
       from nets.dinov3 import DinoEncoder
       self.encoder = DinoEncoder(context)
+    elif backbone == "dinov3_nospm":
+      # ablation: no SPM branch, encoder returns only [c3 64^2, c4 32^2]
+      if decoder != "cnn":
+        raise ValueError("backbone=dinov3_nospm returns 2 scales; use --decoder=cnn "
+                         "(the SegFormer/mlp decoder needs 4 scales)")
+      from nets.dinov3 import DinoEncoderNoSPM
+      self.encoder = DinoEncoderNoSPM(context)
     else:
       self.encoder = Encoder(context)
     self.d = DecoderMulti([1, 16, num_outputs], decoder_type=decoder)
@@ -74,6 +99,8 @@ class Multi(nn.Module):
     if self.task is None or self.task == "angle":
       angle = _angle
 
+    if self.speed_head is not None:
+      return road, angle, speed          # raw coefficients
     return road, angle, F.softplus(speed)
 
 

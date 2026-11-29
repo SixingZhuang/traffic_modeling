@@ -45,6 +45,7 @@ sys.path.insert(0, str(IMAGE_DRIVEN))
 import sparse  # noqa: E402
 from lmm import LMM  # noqa: E402
 from data import DTSDataset  # noqa: E402
+from nets.directional import speed_mean_var  # noqa: E402
 
 MPH2KMH = 1.609344
 BIN_C = -np.pi + (2 * np.arange(16) + 1) * (np.pi / 16)   # bin centres (rad), 0=E, CCW
@@ -191,7 +192,12 @@ def main():
     if speed.shape[-2:] != road_id.shape:
       speed = F.interpolate(speed, size=road_id.shape, mode="bilinear", align_corners=False)
       angle = F.interpolate(angle, size=road_id.shape, mode="bilinear", align_corners=False)
-    mu = speed[0, 0].float().cpu().numpy()
+    # scalar head: channel 0. directional head: each road pixel queried at its own
+    # segment's GT heading (angle_bin centre; angle_bin is defined on all road pixels)
+    theta = torch.from_numpy(np.where(abin >= 0, BIN_C[np.clip(abin, 0, 15)], 0.0))
+    theta = theta.float()[None, None].to(device)
+    mu_t, _ = speed_mean_var(model.net, speed, theta)
+    mu = mu_t[0, 0].float().cpu().numpy()
     ang = angle[0].argmax(0).cpu().numpy()
     overhead = np.transpose(inputs[0].numpy(), (1, 2, 0)).clip(0, 1)
 
