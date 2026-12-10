@@ -35,6 +35,8 @@ if __name__ == "__main__":
   parser.add_argument('--fourier_order', default=2, type=int)  # mu: 2*order+1 coeffs
   parser.add_argument('--scale_order', default=0, type=int)  # var: 2*order+1 coeffs
   parser.add_argument('--speed_link', default='softplus', type=str)  # softplus|log
+  # cnn decoder x2 upsampling: deconv (released ConvTranspose2d) | resize (bilinear+conv)
+  parser.add_argument('--upsample', default='deconv', type=str)
   args = parser.parse_args()
 
   L.seed_everything(args.seed, workers=True)

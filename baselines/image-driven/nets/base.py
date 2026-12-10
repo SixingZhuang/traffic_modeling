@@ -9,9 +9,24 @@ from nets import meta
 nonlinearity = nn.ReLU
 
 
+def upsample2x(in_channels, out_channels, upsample="deconv"):
+  """x2 upsampling layer.
+  deconv : ConvTranspose2d k3 s2 p1 op1 (released; uneven overlap -> checkerboard)
+  resize : bilinear x2 + Conv2d k3 p1 (resize-conv, Odena et al. 2016): a constant
+           input stays constant, so it cannot create a stride-periodic pattern."""
+  if upsample == "deconv":
+    return nn.ConvTranspose2d(in_channels, out_channels, 3, stride=2, padding=1,
+                              output_padding=1)
+  if upsample == "resize":
+    return nn.Sequential(
+        nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False),
+        nn.Conv2d(in_channels, out_channels, 3, padding=1))
+  raise ValueError(f"Unknown upsample: {upsample}")
+
+
 class DecoderBlock(nn.Module):
 
-  def __init__(self, in_channels, n_filters):
+  def __init__(self, in_channels, n_filters, upsample="deconv"):
     super().__init__()
 
     # B, C, H, W -> B, C/4, H, W
@@ -19,13 +34,8 @@ class DecoderBlock(nn.Module):
     self.norm1 = nn.GroupNorm(16, in_channels // 4)
     self.relu1 = nonlinearity(inplace=True)
 
-    # B, C/4, H, W -> B, C/4, H, W
-    self.deconv2 = nn.ConvTranspose2d(in_channels // 4,
-                                      in_channels // 4,
-                                      3,
-                                      stride=2,
-                                      padding=1,
-                                      output_padding=1)
+    # B, C/4, H, W -> B, C/4, 2H, 2W   (name kept for checkpoint compatibility)
+    self.deconv2 = upsample2x(in_channels // 4, in_channels // 4, upsample)
     self.norm2 = nn.GroupNorm(16, in_channels // 4)
     self.relu2 = nonlinearity(inplace=True)
 
@@ -80,21 +90,28 @@ class Encoder(nn.Module):
 
 class Decoder(nn.Module):
 
-  def __init__(self, num_outputs):
+  def __init__(self, num_outputs, upsample="deconv"):
     super().__init__()
 
     filters = [64, 128, 256, 512]
 
-    self.decoder4 = DecoderBlock(filters[3], filters[2])
-    self.decoder3 = DecoderBlock(filters[2], filters[1])
-    self.decoder2 = DecoderBlock(filters[1], filters[0])
-    self.decoder1 = DecoderBlock(filters[0], filters[0])
+    self.decoder4 = DecoderBlock(filters[3], filters[2], upsample)
+    self.decoder3 = DecoderBlock(filters[2], filters[1], upsample)
+    self.decoder2 = DecoderBlock(filters[1], filters[0], upsample)
+    self.decoder1 = DecoderBlock(filters[0], filters[0], upsample)
 
-    self.finaldeconv1 = nn.ConvTranspose2d(filters[0], 32, 3, stride=2)
+    if upsample == "deconv":
+      # released: 512 -> 1025 (k3 s2, no pad) -> 1023 (3x3) -> 1024 (2x2, pad 1)
+      self.finaldeconv1 = nn.ConvTranspose2d(filters[0], 32, 3, stride=2)
+      self.finalconv2 = nn.Conv2d(32, 32, 3)
+      self.finalconv3 = nn.Conv2d(32, num_outputs, 2, padding=1)
+    else:
+      # resize-conv: 512 -> 1024, then size-preserving 3x3 convs
+      self.finaldeconv1 = upsample2x(filters[0], 32, upsample)
+      self.finalconv2 = nn.Conv2d(32, 32, 3, padding=1)
+      self.finalconv3 = nn.Conv2d(32, num_outputs, 3, padding=1)
     self.finalrelu1 = nonlinearity(inplace=True)
-    self.finalconv2 = nn.Conv2d(32, 32, 3)
     self.finalrelu2 = nonlinearity(inplace=True)
-    self.finalconv3 = nn.Conv2d(32, num_outputs, 2, padding=1)
 
   def forward(self, encodings):
     # 4 scales [e1 256^2, e2 128^2, e3 64^2, e4 32^2]: original LinkNet path.
@@ -231,13 +248,13 @@ class DecoderMetadata(nn.Module):
 
 class DecoderMulti(nn.Module):
 
-  def __init__(self, num_outputs=[1, 16, 1], decoder_type="mlp"):
+  def __init__(self, num_outputs=[1, 16, 1], decoder_type="mlp", upsample="deconv"):
     super().__init__()
 
     if decoder_type == "cnn":
-      self.decoder1 = Decoder(num_outputs[0])
-      self.decoder2 = Decoder(num_outputs[1])
-      self.decoder3 = Decoder(num_outputs[2])
+      self.decoder1 = Decoder(num_outputs[0], upsample)
+      self.decoder2 = Decoder(num_outputs[1], upsample)
+      self.decoder3 = Decoder(num_outputs[2], upsample)
     elif decoder_type == "mlp":
       self.decoder1 = SegFormerDecoder(num_outputs[0])
       self.decoder2 = SegFormerDecoder(num_outputs[1])

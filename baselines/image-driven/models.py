@@ -34,10 +34,14 @@ def build_model(args):
     raise ValueError("Unknown objective function.")
 
   backbone = getattr(args, "backbone", "caformer")
+  # old checkpoints have no 'upsample' hparam -> released transposed conv
+  upsample = getattr(args, "upsample", "deconv")
+  if upsample != "deconv" and (decoder != "cnn" or method != "multitask"):
+    raise ValueError("--upsample only applies to --decoder=cnn --method=multitask")
 
   if method == "multitask":
     model = Multi(num_outputs, decoder, context="both", backbone=backbone,
-                  speed_head=speed_head)
+                  speed_head=speed_head, upsample=upsample)
   elif method == "multitask_loc":
     model = Multi(num_outputs, decoder, context="location")
   elif method == "multitask_time":
@@ -65,7 +69,7 @@ def build_model(args):
 class Multi(nn.Module):
 
   def __init__(self, num_outputs=1, decoder="mlp", context="both", task=None,
-               backbone="caformer", speed_head=None):
+               backbone="caformer", speed_head=None, upsample="deconv"):
     super().__init__()
 
     self.task = task
@@ -87,7 +91,8 @@ class Multi(nn.Module):
       self.encoder = DinoEncoderNoSPM(context)
     else:
       self.encoder = Encoder(context)
-    self.d = DecoderMulti([1, 16, num_outputs], decoder_type=decoder)
+    self.d = DecoderMulti([1, 16, num_outputs], decoder_type=decoder,
+                          upsample=upsample)
 
   def forward(self, inputs):
     features = self.encoder(inputs)
