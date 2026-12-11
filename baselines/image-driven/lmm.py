@@ -29,6 +29,29 @@ class LMM(L.LightningModule):
                                          ignore_index=-1)
     self.val_mse = torchmetrics.MeanSquaredError()
 
+    # two-way-road head: F1 of each class on GT road pixels (two-way = positive;
+    # one-way F1 computed on flipped labels), since ~72% of segments are two-way
+    self.bidir = bool(getattr(self.hparams, "bidir", False))
+    if self.bidir:
+      for mode in ("train", "val"):
+        setattr(self, f"{mode}_bidir_f1_two", torchmetrics.F1Score(task="binary"))
+        setattr(self, f"{mode}_bidir_f1_one", torchmetrics.F1Score(task="binary"))
+
+  def _bidir_metrics(self, data, mode):
+    """update + return the loggable bidir metrics ({} when the head is off)."""
+    if not self.bidir:
+      return {}
+    f1_two = getattr(self, f"{mode}_bidir_f1_two")
+    f1_one = getattr(self, f"{mode}_bidir_f1_one")
+    if "bidir" in data:
+      prob, tar = data["bidir"]
+      f1_two(prob, tar)
+      f1_one(1 - prob, 1 - tar)
+    return {f"{mode}_bidir_f1_two": f1_two, f"{mode}_bidir_f1_one": f1_one}
+
+  def _bidir_loss(self, loss, mode):
+    return {f"{mode}_loss_bidir": loss["bidir"]} if self.bidir else {}
+
   def forward(self, x):
     return self.net(x)
 
@@ -67,7 +90,9 @@ class LMM(L.LightningModule):
             "train_loss_speed": loss["speed"],
             "train_f1_score": self.train_f1,
             "train_acc": self.train_acc,
-            "train_mse": self.train_mse
+            "train_mse": self.train_mse,
+            **self._bidir_loss(loss, "train"),
+            **self._bidir_metrics(metric_data, "train"),
         },
         prog_bar=True,
         on_step=True,
@@ -92,7 +117,9 @@ class LMM(L.LightningModule):
             "val_loss_speed": loss["speed"],
             "val_f1_score": self.val_f1,
             "val_acc": self.val_acc,
-            "val_mse": self.val_mse
+            "val_mse": self.val_mse,
+            **self._bidir_loss(loss, "val"),
+            **self._bidir_metrics(metric_data, "val"),
         },
         prog_bar=True,
         on_step=False,
@@ -113,7 +140,8 @@ class LMM(L.LightningModule):
                                  holdout=getattr(self.hparams, 'holdout', None),
                                  holdout_field=getattr(self.hparams,
                                                        'holdout_field', 'hour'),
-                                 holdout_invert=False),
+                                 holdout_invert=False,
+                                 bidir=getattr(self.hparams, 'bidir', False)),
                       batch_size=self.hparams.batch_size,
                       shuffle=True,
                       num_workers=12,
@@ -128,7 +156,8 @@ class LMM(L.LightningModule):
                                  holdout=getattr(self.hparams, 'holdout', None),
                                  holdout_field=getattr(self.hparams,
                                                        'holdout_field', 'hour'),
-                                 holdout_invert=False),
+                                 holdout_invert=False,
+                                 bidir=getattr(self.hparams, 'bidir', False)),
                       batch_size=self.hparams.batch_size,
                       shuffle=False,
                       num_workers=12,

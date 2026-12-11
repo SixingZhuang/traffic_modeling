@@ -2,6 +2,7 @@
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from nets import ops
 
@@ -92,20 +93,22 @@ class CombinedHuberLoss(nn.Module):
 
 class CombinedStudentTLoss(nn.Module):
 
-  def __init__(self, aggregate=True, speed_head=None):
+  def __init__(self, aggregate=True, speed_head=None, bidir=False):
     super().__init__()
     self.aggregate = aggregate
     # directional (Fourier-in-heading) head; None = released scalar head
     self.speed_head = speed_head
+    # bidir=True: 4th output = two-way logit, 8th target = label (1/0, -1 ignored)
+    self.bidir = bidir
     self.dice = TDiceLoss()
     self.ce = nn.CrossEntropyLoss(ignore_index=-1)
     self.student = StudentTLoss()
 
   def forward(self, outputs, targets):
-    out_road, out_angle, out_speed = outputs
-    tar_road, tar_speed, tar_angle, tar_angle_bin, tar_count, tar_id, _ = targets
+    out_road, out_angle, out_speed = outputs[:3]
+    tar_road, tar_speed, tar_angle, tar_angle_bin, tar_count, tar_id, _ = targets[:7]
 
-    loss_road = loss_angle = loss_speed = 0
+    loss_road = loss_angle = loss_speed = loss_bidir = 0
 
     data = {}
 
@@ -137,11 +140,26 @@ class CombinedStudentTLoss(nn.Module):
     loss_speed = self.student(mean, var, tar_count, tar_speed)
     data["speed"] = [mean, tar_speed]
 
-    loss = loss_road + loss_angle + (loss_speed * 1)
+    if self.bidir:
+      # BCE on GT road pixels only (off-road = -1 is ignored), unweighted
+      logit = outputs[3].squeeze(1).float()
+      tar_bidir = targets[7]
+      valid = tar_bidir >= 0
+      if valid.any():
+        loss_bidir = F.binary_cross_entropy_with_logits(logit[valid],
+                                                        tar_bidir[valid].float())
+        data["bidir"] = [torch.sigmoid(logit[valid]).detach(), tar_bidir[valid]]
+      else:
+        loss_bidir = logit.sum() * 0.0
 
-    return {
+    loss = loss_road + loss_angle + (loss_speed * 1) + loss_bidir
+
+    out = {
         "total": loss,
         "road": loss_road,
         "angle": loss_angle,
         "speed": loss_speed
-    }, data
+    }
+    if self.bidir:
+      out["bidir"] = loss_bidir
+    return out, data

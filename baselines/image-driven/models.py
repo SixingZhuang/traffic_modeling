@@ -38,10 +38,16 @@ def build_model(args):
   upsample = getattr(args, "upsample", "deconv")
   if upsample != "deconv" and (decoder != "cnn" or method != "multitask"):
     raise ValueError("--upsample only applies to --decoder=cnn --method=multitask")
+  # two-way-road head: one extra output channel on the road decoder
+  bidir = bool(getattr(args, "bidir", False))
+  if bidir and (method != "multitask" or objective != "student"):
+    raise ValueError("--bidir needs --method=multitask --loss=student")
+  if bidir:
+    criterion = loss.CombinedStudentTLoss(speed_head=speed_head, bidir=True)
 
   if method == "multitask":
     model = Multi(num_outputs, decoder, context="both", backbone=backbone,
-                  speed_head=speed_head, upsample=upsample)
+                  speed_head=speed_head, upsample=upsample, bidir=bidir)
   elif method == "multitask_loc":
     model = Multi(num_outputs, decoder, context="location")
   elif method == "multitask_time":
@@ -69,10 +75,12 @@ def build_model(args):
 class Multi(nn.Module):
 
   def __init__(self, num_outputs=1, decoder="mlp", context="both", task=None,
-               backbone="caformer", speed_head=None, upsample="deconv"):
+               backbone="caformer", speed_head=None, upsample="deconv", bidir=False):
     super().__init__()
 
     self.task = task
+    # bidir=True: road decoder emits 2 channels [road, two-way]; forward returns 4
+    self.bidir = bidir
     # speed_head=None: released scalar head (softplus applied here).
     # FourierSpeedHead: decoder emits raw Fourier coefficients; mu/var are formed
     # later at a heading (loss / eval), so NO softplus on them here.
@@ -91,12 +99,16 @@ class Multi(nn.Module):
       self.encoder = DinoEncoderNoSPM(context)
     else:
       self.encoder = Encoder(context)
-    self.d = DecoderMulti([1, 16, num_outputs], decoder_type=decoder,
+    self.d = DecoderMulti([1 + int(bidir), 16, num_outputs], decoder_type=decoder,
                           upsample=upsample)
 
   def forward(self, inputs):
     features = self.encoder(inputs)
     _road, _angle, speed = self.d(features)
+
+    bidir = None
+    if self.bidir:
+      _road, bidir = _road[:, :1], _road[:, 1:]   # bidir: raw logit [B,1,H,W]
 
     road = angle = None
     if self.task is None or self.task == "road":
@@ -104,9 +116,11 @@ class Multi(nn.Module):
     if self.task is None or self.task == "angle":
       angle = _angle
 
-    if self.speed_head is not None:
-      return road, angle, speed          # raw coefficients
-    return road, angle, F.softplus(speed)
+    if self.speed_head is None:
+      speed = F.softplus(speed)          # Fourier head: raw coefficients
+    if self.bidir:
+      return road, angle, speed, bidir
+    return road, angle, speed
 
 
 class Single(nn.Module):

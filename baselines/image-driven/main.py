@@ -37,6 +37,8 @@ if __name__ == "__main__":
   parser.add_argument('--speed_link', default='softplus', type=str)  # softplus|log
   # cnn decoder x2 upsampling: deconv (released ConvTranspose2d) | resize (bilinear+conv)
   parser.add_argument('--upsample', default='deconv', type=str)
+  # two-way-road head (per-pixel BCE on GT road pixels; labels from geojson OSM nodes)
+  parser.add_argument('--bidir', default=False, type=utils.boolean_string)
   args = parser.parse_args()
 
   L.seed_everything(args.seed, workers=True)

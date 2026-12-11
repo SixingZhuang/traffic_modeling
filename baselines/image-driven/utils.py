@@ -98,6 +98,33 @@ def generate_speed_mask(ids, speeds, id_mask, metric=True):
   return speed_mask, id_mask
 
 
+def two_way_ids(geojson_path):
+  """Segment ids of the tile that belong to a two-way road.
+  Segment (u -> v) is two-way iff (v -> u) is also in the tile's geojson
+  (OSM start/end nodes; geojson lists every drawn segment, with or without speed)."""
+  import json
+  with open(geojson_path) as f:
+    feats = json.load(f)["features"]
+  edges = {}
+  for ft in feats:
+    p = ft["properties"]
+    edges.setdefault((p["osmstartnode"], p["osmendnode"]), []).append(int(p["id"]))
+  out = set()
+  for (u, v), ids in edges.items():
+    if (v, u) in edges:
+      out.update(ids)
+  return out
+
+
+def bidir_mask(road_id, two_way):
+  """Per-pixel label: 1 two-way road, 0 one-way road, -1 not a road (ignored)."""
+  lut = np.zeros(int(max(road_id.max(), max(two_way, default=0))) + 1, dtype=np.int64)
+  lut[list(two_way)] = 1
+  out = lut[road_id.astype(np.int64)]
+  out[road_id == 0] = -1
+  return out
+
+
 def boolean_string(s):
   if s not in {'False', 'True'}:
     raise ValueError('Not a valid boolean string')

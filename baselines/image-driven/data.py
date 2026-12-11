@@ -24,7 +24,8 @@ class DTSDataset(Dataset):
                data_dir=None,
                holdout=None,
                holdout_field='hour',
-               holdout_invert=False):
+               holdout_invert=False,
+               bidir=False):
     if data_dir is None:
       data_dir = f"{Path(os.path.abspath(__file__)).parent}/dts++/"
     self.data_dir = data_dir
@@ -38,7 +39,22 @@ class DTSDataset(Dataset):
     self.holdout = holdout
     self.holdout_field = holdout_field  # 'hour' or 'dow'
     self.holdout_invert = holdout_invert  # False=exclude (train/val), True=keep-only (eval)
+    # bidir=True: also return a per-pixel two-way-road label (8th target)
+    self.bidir = bidir
     self.df = self.__load_df()
+    if bidir:
+      self.df['label_geo'] = self.df['label_speed'].apply(self.__geojson_path)
+
+  def __geojson_path(self, speed_path):
+    """labels/<city>/speed/z/x/y.csv -> the tile's geojson (sibling label folder)."""
+    if not hasattr(self, "_geo_dir"):
+      p = Path(speed_path)
+      hits = list(p.parents[3].glob(f"*/{p.parts[-3]}/{p.parts[-2]}/{p.stem}.geojson"))
+      if len(hits) != 1:
+        raise FileNotFoundError(f"cannot locate geojson for {speed_path}: {hits}")
+      self._geo_dir = hits[0].parts[-4]          # name of the geojson label folder
+    p = Path(speed_path)
+    return str(p.parents[3] / self._geo_dir / p.parts[-3] / p.parts[-2] / (p.stem + ".geojson"))
 
   def __load_df(self):
     if self.mode == "train":
@@ -68,6 +84,10 @@ class DTSDataset(Dataset):
     sliced = [x.squeeze() for x in np.array_split(mask, 6, axis=2)]
     l_road, l_road_id, _, l_samp_id, l_angle, l_angle_bin = sliced
     l_angle_bin = l_angle_bin - 1  # invalid pixels are now -1, 16 bins
+
+    # two-way label from the ORIGINAL road ids (time-independent)
+    if self.bidir:
+      l_bidir = utils.bidir_mask(l_road_id, utils.two_way_ids(self.df['label_geo'][idx]))
 
     # hold-out filter: train/val exclude held-out times; eval keeps only held-out
     if self.holdout is not None:
@@ -132,6 +152,8 @@ class DTSDataset(Dataset):
     targets = [
         t_road, t_speed, t_angle, t_angle_bin, t_count, t_samp_id, t_road_id
     ]
+    if self.bidir:
+      targets.append(torch.from_numpy(l_bidir).long())   # 1 two-way, 0 one-way, -1 off-road
 
     return inputs, targets
 
