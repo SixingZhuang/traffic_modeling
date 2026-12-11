@@ -55,7 +55,7 @@ def collect_segments(model, loader, device, dense):
     tar_id = tar_road_id if dense else tar_samp_id
 
     with torch.no_grad():
-      _, _, out_speed = model(inputs)  # (B, 2, H, W) scalar head; coeffs if directional
+      out_speed = model(inputs)[2]  # (B, 2, H, W) scalar head; coeffs if directional; bidir models return a 4th output
 
     # scalar head: channels 0/1; directional head: evaluated at each segment's GT heading
     mu, var = speed_mean_var(model.net, out_speed, heading_map(tar_angle, tar_angle_bin))

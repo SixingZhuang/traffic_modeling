@@ -79,7 +79,7 @@ if __name__ == "__main__":
 
     with torch.no_grad():
       outputs = model(inputs)
-      _, _, out_speed = outputs
+      out_speed = outputs[2]  # (road, angle, speed[, bidir])
 
     if args.loss == "student":
       # scalar head: channel 0; directional head: mu at each segment's GT heading
