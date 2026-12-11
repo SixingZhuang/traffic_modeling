@@ -43,6 +43,11 @@ echo "=== [4] resize: decoder stages (checkerboard should be gone) ==="
 cd $R
 python src/eval/visualize_decoder_stages.py --save_dir=${RUNS[resize]} --tag=resize
 
+echo "=== [4b] side-by-side outputs: deconv vs resize vs resize_bidir ==="
+python src/eval/compare_upsampling.py \
+  --runs "deconv=${RUNS[deconv]},resize=${RUNS[resize]},resize_bidir=${RUNS[resize_bidir]}" \
+  --n_draw 10 --seed 0 --n_stats 100
+
 echo "=== [5] resize_bidir: bidirectional head ==="
 python src/eval/bidir_eval.py --save_dir=${RUNS[resize_bidir]} --tag=resize_bidir
 
